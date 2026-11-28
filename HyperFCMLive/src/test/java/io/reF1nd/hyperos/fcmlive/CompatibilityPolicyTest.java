@@ -101,4 +101,42 @@ public class CompatibilityPolicyTest {
         assertFalse(CompatibilityPolicy.protectWakeLock(1, new int[0], GMS_UID));
         assertFalse(CompatibilityPolicy.protectWakeLock(1, null, GMS_UID));
     }
+
+    @Test public void jobUserUidValidationChecksRangeAndUserId() {
+        assertTrue(CompatibilityPolicy.isValidJobUserUid(10414, 0));
+        assertTrue(CompatibilityPolicy.isValidJobUserUid(1010414, 10));
+        assertTrue(CompatibilityPolicy.isValidJobUserUid(99910414, 999));
+        assertFalse(CompatibilityPolicy.isValidJobUserUid(10414, 10));
+        assertFalse(CompatibilityPolicy.isValidJobUserUid(1010414, 0));
+        assertFalse(CompatibilityPolicy.isValidJobUserUid(-1, 0));
+        assertFalse(CompatibilityPolicy.isValidJobUserUid(10414, -1));
+    }
+
+    @Test public void ownAppJobExcludesProxiesAndSystemUids() {
+        assertTrue(CompatibilityPolicy.isOwnAppJob("com.google.android.gm", "com.google.android.gm", 10414, 10414, false));
+        assertTrue(CompatibilityPolicy.isOwnAppJob("com.google.android.gm", "com.google.android.gm", 1010414, 1010414, false));
+        assertFalse(CompatibilityPolicy.isOwnAppJob("com.google.android.gm", "com.google.android.gm", 10414, 10414, true));
+        assertFalse(CompatibilityPolicy.isOwnAppJob("com.google.android.gm", "android", 10414, 1000, false));
+        assertFalse(CompatibilityPolicy.isOwnAppJob("com.google.android.gm", "com.google.android.gm", 10414, 1000, false));
+        assertFalse(CompatibilityPolicy.isOwnAppJob("com.google.android.gm", "com.google.android.gm", 1000, 1000, false));
+        assertFalse(CompatibilityPolicy.isOwnAppJob("com.google.android.gm", "com.google.android.gm", 1001000, 1001000, false));
+        assertFalse(CompatibilityPolicy.isOwnAppJob(null, "com.google.android.gm", 10414, 10414, false));
+        assertFalse(CompatibilityPolicy.isOwnAppJob("", "", 10414, 10414, false));
+    }
+
+    @Test public void vpnNotVpnRelaxationRequiresVpnWithoutNotVpnAndInternetRequest() {
+        assertTrue(CompatibilityPolicy.shouldRelaxVpnNotVpn(
+                true, true, false, false,
+                true, true, false, false));
+        // Not a VPN or already has NOT_VPN or lacks INTERNET
+        assertFalse(CompatibilityPolicy.shouldRelaxVpnNotVpn(false, true, false, false, true, true, false, false));
+        assertFalse(CompatibilityPolicy.shouldRelaxVpnNotVpn(true, false, false, false, true, true, false, false));
+        assertFalse(CompatibilityPolicy.shouldRelaxVpnNotVpn(true, true, true, false, true, true, false, false));
+        assertFalse(CompatibilityPolicy.shouldRelaxVpnNotVpn(true, true, false, true, true, true, false, false));
+        // Request doesn't ask for NOT_VPN or INTERNET, or asks for VPN, or forbids NOT_VPN
+        assertFalse(CompatibilityPolicy.shouldRelaxVpnNotVpn(true, true, false, false, false, true, false, false));
+        assertFalse(CompatibilityPolicy.shouldRelaxVpnNotVpn(true, true, false, false, true, false, false, false));
+        assertFalse(CompatibilityPolicy.shouldRelaxVpnNotVpn(true, true, false, false, true, true, true, false));
+        assertFalse(CompatibilityPolicy.shouldRelaxVpnNotVpn(true, true, false, false, true, true, false, true));
+    }
 }

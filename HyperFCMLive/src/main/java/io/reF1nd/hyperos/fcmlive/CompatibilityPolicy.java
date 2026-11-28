@@ -51,5 +51,27 @@ final class CompatibilityPolicy {
         return true;
     }
 
+    static boolean isValidJobUserUid(int sourceUid, int sourceUserId) {
+        return sourceUserId >= 0 && sourceUid >= 0 && (sourceUid / 100000) == sourceUserId;
+    }
+
+    static boolean isOwnAppJob(String sourcePackageName, String servicePackageName,
+            int sourceUid, int callingUid, boolean proxyJob) {
+        if (proxyJob || sourcePackageName == null || sourcePackageName.isEmpty()) return false;
+        if (!sourcePackageName.equals(servicePackageName)) return false;
+        if (sourceUid != callingUid || sourceUid < 10000) return false;
+        return (sourceUid % 100000) >= 10000;
+    }
+
+    static boolean shouldRelaxVpnNotVpn(boolean actualHasVpn, boolean actualHasInternet,
+            boolean actualHasNotVpn, boolean actualForbidsNotVpn,
+            boolean reqHasNotVpn, boolean reqHasInternet,
+            boolean reqHasVpn, boolean reqForbidsNotVpn) {
+        if (!actualHasVpn || !actualHasInternet || actualHasNotVpn || actualForbidsNotVpn) {
+            return false;
+        }
+        return reqHasNotVpn && reqHasInternet && !reqHasVpn && !reqForbidsNotVpn;
+    }
+
     private CompatibilityPolicy() { }
 }

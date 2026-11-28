@@ -20,6 +20,8 @@
 
 System apps that support FCM are always exempt and do not appear in this list.
 
+The push exemption list also relaxes NOT_VPN for internet JobScheduler jobs under VPN so push registration tasks are not blocked.
+
 The two lists are independent.
 
 Changes take effect immediately. System power consumption may increase when this module is enabled."</string>

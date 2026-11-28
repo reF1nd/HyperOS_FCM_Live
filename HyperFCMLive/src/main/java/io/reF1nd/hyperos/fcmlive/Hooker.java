@@ -37,12 +37,17 @@ public class Hooker extends XposedModule {
     private Pair<String, ClassLoader> param;
     private final Set<String> hookedIds = new HashSet<>();
 
+    record PushPolicy(String mode, Set<String> packages) {
+        static final PushPolicy DEFAULT = new PushPolicy(ExemptConfig.DEFAULT, Collections.emptySet());
+    }
+
     // Exemption settings, synced from the module's RemotePreferences.
-    private volatile String pushMode = ExemptConfig.DEFAULT;
-    private volatile Set<String> pushPackages = Collections.emptySet();
+    private volatile PushPolicy pushPolicy = PushPolicy.DEFAULT;
+    private volatile boolean settingsLoaded;
     private volatile String forceStopMode = ExemptConfig.DEFAULT;
     private volatile Set<String> forceStopPackages = Collections.emptySet();
     private volatile Context systemContext;
+    private volatile JobConnectivityCompatibility jobConnectivity;
     private SharedPreferences remotePreferences;
     private final SharedPreferences.OnSharedPreferenceChangeListener settingsListener =
             (preferences, key) -> reloadSettings(preferences);
@@ -65,8 +70,19 @@ public class Hooker extends XposedModule {
 
     private void reloadSettings(SharedPreferences preferences) {
         try {
-            pushMode = ExemptConfig.normalizeMode(preferences.getString(ExemptConfig.PUSH_MODE, ExemptConfig.DEFAULT));
-            pushPackages = copyPackages(preferences.getStringSet(ExemptConfig.PUSH_PACKAGES, Collections.emptySet()));
+            var newPushPolicy = new PushPolicy(
+                    ExemptConfig.normalizeMode(preferences.getString(ExemptConfig.PUSH_MODE, ExemptConfig.DEFAULT)),
+                    copyPackages(preferences.getStringSet(ExemptConfig.PUSH_PACKAGES, Collections.emptySet())));
+            var oldPushPolicy = this.pushPolicy;
+            boolean wasLoaded = this.settingsLoaded;
+            this.pushPolicy = newPushPolicy;
+            this.settingsLoaded = true;
+            if (!wasLoaded || !newPushPolicy.equals(oldPushPolicy)) {
+                var connectivity = this.jobConnectivity;
+                if (connectivity != null) {
+                    connectivity.onPushPolicyChanged();
+                }
+            }
             forceStopMode = ExemptConfig.normalizeMode(preferences.getString(ExemptConfig.FORCE_STOP_MODE, ExemptConfig.DEFAULT));
             forceStopPackages = copyPackages(preferences.getStringSet(ExemptConfig.FORCE_STOP_PACKAGES, Collections.emptySet()));
         } catch (Throwable tr) {
@@ -116,14 +132,41 @@ public class Hooker extends XposedModule {
 
     HookBuilder hookE(Executable executable) {
         var builder = hook(executable);
-
-        if (getApiVersion() >= 102) {
-            var id = executable.toGenericString();
-            builder.setId(id);
-            hookedIds.add(id);
+        if (getApiVersion() < 102) {
+            return builder;
         }
+        var id = executable.toGenericString();
+        builder.setId(id);
+        return new HookBuilder() {
+            @Override
+            public HookBuilder setPriority(int priority) {
+                builder.setPriority(priority);
+                return this;
+            }
 
-        return builder;
+            @Override
+            public HookBuilder setExceptionMode(ExceptionMode mode) {
+                builder.setExceptionMode(mode);
+                return this;
+            }
+
+            @Override
+            public HookBuilder setId(String customId) {
+                builder.setId(customId);
+                return this;
+            }
+
+            @Override
+            public HookHandle intercept(Hooker hooker) {
+                var handle = builder.intercept(hooker);
+                hookedIds.add(id);
+                return handle;
+            }
+        };
+    }
+
+    int hookedIdCount() {
+        return hookedIds.size();
     }
 
     @Override
@@ -190,6 +233,18 @@ public class Hooker extends XposedModule {
             log(Log.ERROR, TAG, "Failed to hook ProcessCleanerBase", e);
         }
         new PowerCompatibility(this, classLoader).installSystemHooks();
+        try {
+            var previous = this.jobConnectivity;
+            if (previous != null) {
+                previous.close();
+            }
+            var connectivity = new JobConnectivityCompatibility(this, classLoader,
+                    () -> this.settingsLoaded ? this.pushPolicy : null);
+            this.jobConnectivity = connectivity;
+            connectivity.install();
+        } catch (Exception e) {
+            log(Log.ERROR, TAG, "Failed to install JobConnectivityCompatibility", e);
+        }
     }
 
     @Override
@@ -223,6 +278,20 @@ public class Hooker extends XposedModule {
 
     @Override
     public boolean onHotReloading(@NonNull HotReloadingParam param) {
+        if (remotePreferences != null) {
+            try {
+                remotePreferences.unregisterOnSharedPreferenceChangeListener(settingsListener);
+            } catch (Throwable tr) {
+                log(Log.ERROR, TAG, "Failed to unregister settings listener", tr);
+            }
+            remotePreferences = null;
+        }
+        var connectivity = this.jobConnectivity;
+        this.jobConnectivity = null;
+        this.settingsLoaded = false;
+        if (connectivity != null) {
+            connectivity.close();
+        }
         param.setSavedInstanceState(this.param);
         return true;
     }
@@ -572,7 +641,8 @@ public class Hooker extends XposedModule {
                         }
                     }
                     var packageName = intent.getPackage();
-                    if (packageName != null && shouldExemptPackage(pushMode, pushPackages, packageName)) {
+                    var policy = this.pushPolicy;
+                    if (packageName != null && shouldExemptPackage(policy.mode(), policy.packages(), packageName)) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                                 && systemContext instanceof Context context) {
                             getPowerExemptionManager(context).addToTemporaryAllowList(
